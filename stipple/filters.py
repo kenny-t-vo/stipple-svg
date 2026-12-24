@@ -86,9 +86,15 @@ STRIPS_FROM = 500_000
 
 def _gaussian_filter_strips(input, sigma, mode: str = "nearest",
                             truncate: float = 4.0) -> np.ndarray:
-    """scipy.ndimage.gaussian_filter of a 2D image, in strips on every core."""
+    """scipy.ndimage.gaussian_filter, with a large 2D image in strips on every core.
+
+    The strips take one sigma, one mode and a native C-ordered float image; anything else
+    is scipy's own call, as is a sigma scipy counts as no blur (1e-15 and under).
+    """
     arr = np.asarray(input)
-    if arr.ndim != 2 or arr.size < STRIPS_FROM:
+    if (arr.ndim != 2 or arr.size < STRIPS_FROM
+            or arr.dtype not in (np.float32, np.float64) or not arr.flags.c_contiguous
+            or not isinstance(mode, str) or np.ndim(sigma) != 0 or not sigma > 1e-15):
         return _scipy_gaussian(arr, sigma, mode=mode, truncate=truncate)
     cores = os.cpu_count() or 1
     with ThreadPoolExecutor(cores) as pool:

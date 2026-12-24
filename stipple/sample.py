@@ -170,6 +170,7 @@ def poisson_disk(
     rng: np.random.Generator,
     max_passes: int = 24,
     progress: Progress = None,
+    cdf=None,
 ) -> np.ndarray:
     """Multi-pass dart throwing with a per-point radius drawn from density.
 
@@ -192,7 +193,7 @@ def poisson_disk(
     accepted: list[np.ndarray] = []
     total = 0
     tree = None
-    cdf = cumulative(dens)
+    cdf = cdf or cumulative(dens)
 
     for p in range(max_passes):
         want = target - total
@@ -303,7 +304,7 @@ def classic_scatter(
 
 
 def _top_up(pts: np.ndarray, dens, geom: Geometry, target: int,
-            rng: np.random.Generator) -> np.ndarray:
+            rng: np.random.Generator, cdf=None) -> np.ndarray:
     """Make up any shortfall with density-proportional points.
 
     Dart throwing stops when it runs out of passes, not when the plane is full,
@@ -318,7 +319,7 @@ def _top_up(pts: np.ndarray, dens, geom: Geometry, target: int,
     short = target - len(pts)
     if short <= 0:
         return pts
-    extra = seed_by_density(dens, short, geom, rng)
+    extra = seed_by_density(dens, short, geom, rng, cdf)
     return np.vstack([pts, extra]) if len(pts) else extra
 
 
@@ -336,14 +337,15 @@ def sample(p: Params, dens: np.ndarray, geom: Geometry, target: int,
             int(max(1000, target * p.max_attempts_factor)), p.seed,
         )
 
+    cdf = cumulative(dens)
     if p.sampler == "poisson":
-        return _top_up(poisson_disk(dens, geom, target, floor, rng, progress=progress),
-                       dens, geom, target, rng)
+        return _top_up(poisson_disk(dens, geom, target, floor, rng, progress=progress, cdf=cdf),
+                       dens, geom, target, rng, cdf)
 
     # Seeding matters more than relaxing. A density-proportional random seed
     # is a Poisson process (normalised CoV 0.69) and repulsion cannot undo
     # that clumping -- it stalls around 0.32. Seeding with a Poisson disk and
     # then relaxing reaches 0.21.
-    pts = poisson_disk(dens, geom, target, floor, rng, progress=progress)
-    pts = _top_up(pts, dens, geom, target, rng)
+    pts = poisson_disk(dens, geom, target, floor, rng, progress=progress, cdf=cdf)
+    pts = _top_up(pts, dens, geom, target, rng, cdf)
     return relax(pts, dens, geom, p.relax_iterations, floor, progress=progress)

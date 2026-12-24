@@ -7,6 +7,7 @@ payload. These hold the two backends to the same output.
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -51,18 +52,56 @@ def test_gaussian_matches_scipy(dtype, sigma):
 def test_strips_give_the_bytes_of_one_pass(dtype, sigma, monkeypatch):
     from scipy.ndimage import gaussian_filter as reference
 
-    widest = []
+    widest, threads = [], set()
     one = filters._scipy_gaussian1d
+    # holds each strip until all seven of an axis are in hand, so strips done in turn break it
+    together = threading.Barrier(7)
+
+    def strip(a, s, axis, **k):
+        together.wait(5)
+        threads.add(threading.get_ident())
+        widest.append(a.shape[1 - axis])
+        return one(a, s, axis=axis, **k)
+
     monkeypatch.setattr(filters.os, "cpu_count", lambda: 7)
     monkeypatch.setattr(filters, "STRIPS_FROM", 0)
-    monkeypatch.setattr(filters, "_scipy_gaussian1d",
-                        lambda a, s, axis, **k: (widest.append(a.shape[1 - axis]), one(a, s, axis=axis, **k)))
+    monkeypatch.setattr(filters, "_scipy_gaussian1d", strip)
     for shape in ((211, 130), (5, 400), (64, 3)):
         a = np.random.default_rng(3).random(shape).astype(dtype)
-        assert filters.gaussian_filter(a, sigma, mode="nearest").tobytes() == \
-            reference(a, sigma, mode="nearest").tobytes()
+        got, want = filters.gaussian_filter(a, sigma, mode="nearest"), reference(a, sigma, mode="nearest")
+        assert (got.shape, got.dtype) == (want.shape, want.dtype)
+        assert got.tobytes() == want.tobytes()
+    assert len(threads) > 1
     # the longest strip any core is given: a seventh of the image, not all of it
     assert max(widest) <= 400 // 7 + 1
+
+
+@needs_scipy
+def test_a_photograph_is_large_enough_for_strips(monkeypatch):
+    called = []
+    one = filters._scipy_gaussian1d
+    monkeypatch.setattr(filters.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(filters, "_scipy_gaussian1d", lambda *a, **k: (called.append(1), one(*a, **k)))
+    filters.gaussian_filter(np.ones((1000, 1500), np.float32), 2.0)
+    assert len(called) == 4
+
+
+@needs_scipy
+def test_what_strips_do_not_take_is_scipys(monkeypatch):
+    from scipy.ndimage import gaussian_filter as reference
+
+    monkeypatch.setattr(filters, "STRIPS_FROM", 0)
+    monkeypatch.setattr(filters, "_scipy_gaussian1d", lambda *a, **k: pytest.fail("went in strips"))
+    a = np.random.default_rng(4).random((80, 70)).astype(np.float32)
+    for arr, sigma, mode in [
+        (a, 0.0, "nearest"), (a, 1e-200, "nearest"), (a, 1e-160, "nearest"), (a, 1e-15, "nearest"),
+        (a, -1.0, "nearest"), (a, (1.0, 2.0), "nearest"), (a, 2.0, ("nearest", "reflect")),
+        (a.astype(">f4"), 2.0, "nearest"), (np.asfortranarray(a), 2.0, "nearest"),
+        (a[::2, ::-1], 2.0, "nearest"), ((a * 255).astype(np.uint8), 2.0, "nearest"),
+    ]:
+        got, want = filters.gaussian_filter(arr, sigma, mode=mode), reference(arr, sigma, mode=mode)
+        assert (got.shape, got.dtype, got.flags.c_contiguous) == (want.shape, want.dtype, want.flags.c_contiguous)
+        assert got.tobytes() == want.tobytes()
 
 
 @needs_scipy
