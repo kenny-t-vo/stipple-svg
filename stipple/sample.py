@@ -51,20 +51,28 @@ def _sample_field(field: np.ndarray, x: np.ndarray, y: np.ndarray, geom: Geometr
 
 # ── seeding ──────────────────────────────────────────────────────────
 
-def seed_by_density(dens: np.ndarray, n: int, geom: Geometry, rng: np.random.Generator):
+def cumulative(dens: np.ndarray):
+    """The flattened field's running sum and its total, for seed_by_density."""
+    flat = dens.ravel().astype(np.float64)
+    return np.cumsum(flat), flat.sum()
+
+
+def seed_by_density(dens: np.ndarray, n: int, geom: Geometry, rng: np.random.Generator,
+                    cdf=None):
     """Draw n points with probability proportional to the density field.
 
-    Inverse-transform sampling over the flattened field. Exact, and negligible
-    cost even on a 7-megapixel source.
+    Inverse-transform sampling over the flattened field. Exact. The running sum
+    reads every pixel, which any exact sampler must do once: a pixel not read
+    could hold all the density. A caller drawing several batches from one field
+    passes `cdf`, from cumulative(), so later batches cost n log(pixels) and not
+    another pass over the image.
     """
-    flat = dens.ravel().astype(np.float64)
-    total = flat.sum()
+    cdf, total = cdf or cumulative(dens)
     if total <= 0 or n <= 0:
         return np.zeros((0, 2), dtype=np.float64)
 
-    cdf = np.cumsum(flat)
     idx = np.searchsorted(cdf, rng.random(n) * total, side="right")
-    idx = np.clip(idx, 0, flat.size - 1)
+    idx = np.clip(idx, 0, cdf.size - 1)
 
     h, w = dens.shape
     iy, ix = np.divmod(idx, w)
@@ -184,12 +192,13 @@ def poisson_disk(
     accepted: list[np.ndarray] = []
     total = 0
     tree = None
+    cdf = cumulative(dens)
 
     for p in range(max_passes):
         want = target - total
         if want <= 0:
             break
-        batch = seed_by_density(dens, max(want * 2, 1024), geom, rng)
+        batch = seed_by_density(dens, max(want * 2, 1024), geom, rng, cdf)
         if batch.shape[0] == 0:
             break
 

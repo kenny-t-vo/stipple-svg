@@ -3,9 +3,18 @@
 The pipeline takes two functions from scipy.ndimage. The numpy versions here
 match them, so the browser build can leave scipy out of the Pyodide payload
 and still produce the same output.
+
+A Gaussian of radius r over n pixels takes 2n(2r + 1) products done directly, which is
+what sets the cost of a flow field on a large image. A recursive or Fourier filter would
+take O(n) or O(n log n) and give other bytes, so the direct one stays and is shared out:
+each line of pixels is filtered on its own, so strips on separate cores give the bytes
+one pass gives.
 """
 
 from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -71,8 +80,36 @@ def _sobel_np(input, axis: int = -1, mode: str = "nearest") -> np.ndarray:
     return out
 
 
+#: Images of fewer pixels than this are filtered in one piece.
+STRIPS_FROM = 500_000
+
+
+def _gaussian_filter_strips(input, sigma, mode: str = "nearest",
+                            truncate: float = 4.0) -> np.ndarray:
+    """scipy.ndimage.gaussian_filter of a 2D image, in strips on every core."""
+    arr = np.asarray(input)
+    if arr.ndim != 2 or arr.size < STRIPS_FROM:
+        return _scipy_gaussian(arr, sigma, mode=mode, truncate=truncate)
+    cores = os.cpu_count() or 1
+    with ThreadPoolExecutor(cores) as pool:
+        for axis in (0, 1):
+            out = np.empty_like(arr)
+            ends = np.linspace(0, arr.shape[1 - axis], cores + 1).astype(int)
+
+            def strip(a, b):
+                at = (slice(None), slice(a, b)) if axis == 0 else slice(a, b)
+                _scipy_gaussian1d(arr[at], sigma, axis=axis, output=out[at],
+                                  mode=mode, truncate=truncate)
+            list(pool.map(strip, ends[:-1], ends[1:]))
+            arr = out
+    return arr
+
+
 try:
-    from scipy.ndimage import gaussian_filter, sobel   # noqa: F401
+    from scipy.ndimage import gaussian_filter as _scipy_gaussian
+    from scipy.ndimage import gaussian_filter1d as _scipy_gaussian1d
+    from scipy.ndimage import sobel   # noqa: F401
+    gaussian_filter = _gaussian_filter_strips
     HAVE_SCIPY = True
 except ImportError:                                    # pragma: no cover
     gaussian_filter = _gaussian_filter_np

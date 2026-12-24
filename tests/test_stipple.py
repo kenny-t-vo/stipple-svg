@@ -657,3 +657,17 @@ def test_density_field_rejects_bad_input():
         from_density(np.ones((4, 4)), (0, 0, 4, 4), mask=np.ones((3, 3), bool))
     with pytest.raises(ValueError):
         from_density(np.ones((4, 4)), (4, 0, 0, 4))
+
+
+def test_poisson_sums_the_density_once_however_many_passes(monkeypatch):
+    from stipple import sample
+
+    read, drawn = [], []
+    cumsum, draw = np.cumsum, sample.seed_by_density
+    monkeypatch.setattr(np, "cumsum", lambda a, *r, **k: (read.append(np.size(a)), cumsum(a, *r, **k))[1])
+    monkeypatch.setattr(sample, "seed_by_density", lambda *a, **k: (drawn.append(1), draw(*a, **k))[1])
+    p = Params(canvas_w_in=3, canvas_h_in=3)
+    dens = np.full((90, 90), 0.05, dtype=np.float32)
+    sample.poisson_disk(dens, geometry_for(p, 90, 90), 3000, 2.0, np.random.default_rng(1))
+    assert len(drawn) > 3
+    assert read.count(dens.size) == 1

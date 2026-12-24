@@ -46,6 +46,26 @@ def test_gaussian_matches_scipy(dtype, sigma):
 
 
 @needs_scipy
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("sigma", [0.1, 2.0, 11.66, 64.0])
+def test_strips_give_the_bytes_of_one_pass(dtype, sigma, monkeypatch):
+    from scipy.ndimage import gaussian_filter as reference
+
+    widest = []
+    one = filters._scipy_gaussian1d
+    monkeypatch.setattr(filters.os, "cpu_count", lambda: 7)
+    monkeypatch.setattr(filters, "STRIPS_FROM", 0)
+    monkeypatch.setattr(filters, "_scipy_gaussian1d",
+                        lambda a, s, axis, **k: (widest.append(a.shape[1 - axis]), one(a, s, axis=axis, **k)))
+    for shape in ((211, 130), (5, 400), (64, 3)):
+        a = np.random.default_rng(3).random(shape).astype(dtype)
+        assert filters.gaussian_filter(a, sigma, mode="nearest").tobytes() == \
+            reference(a, sigma, mode="nearest").tobytes()
+    # the longest strip any core is given: a seventh of the image, not all of it
+    assert max(widest) <= 400 // 7 + 1
+
+
+@needs_scipy
 @pytest.mark.parametrize("axis", [0, 1, -1])
 def test_sobel_matches_scipy(axis):
     from scipy.ndimage import sobel as reference
