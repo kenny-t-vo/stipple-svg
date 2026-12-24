@@ -51,20 +51,28 @@ def _sample_field(field: np.ndarray, x: np.ndarray, y: np.ndarray, geom: Geometr
 
 # ── seeding ──────────────────────────────────────────────────────────
 
-def seed_by_density(dens: np.ndarray, n: int, geom: Geometry, rng: np.random.Generator):
+def cumulative(dens: np.ndarray):
+    """The flattened field's running sum and its total, for seed_by_density."""
+    flat = dens.ravel().astype(np.float64)
+    return np.cumsum(flat), flat.sum()
+
+
+def seed_by_density(dens: np.ndarray, n: int, geom: Geometry, rng: np.random.Generator,
+                    cdf=None):
     """Draw n points with probability proportional to the density field.
 
-    Inverse-transform sampling over the flattened field. Exact, and negligible
-    cost even on a 7-megapixel source.
+    Inverse-transform sampling over the flattened field. Exact. The running sum
+    reads every pixel, which any exact sampler must do once: a pixel not read
+    could hold all the density. A caller drawing several batches from one field
+    passes `cdf`, from cumulative(), so later batches cost n log(pixels) and not
+    another pass over the image.
     """
-    flat = dens.ravel().astype(np.float64)
-    total = flat.sum()
+    cdf, total = cdf or cumulative(dens)
     if total <= 0 or n <= 0:
         return np.zeros((0, 2), dtype=np.float64)
 
-    cdf = np.cumsum(flat)
     idx = np.searchsorted(cdf, rng.random(n) * total, side="right")
-    idx = np.clip(idx, 0, flat.size - 1)
+    idx = np.clip(idx, 0, cdf.size - 1)
 
     h, w = dens.shape
     iy, ix = np.divmod(idx, w)
@@ -162,6 +170,7 @@ def poisson_disk(
     rng: np.random.Generator,
     max_passes: int = 24,
     progress: Progress = None,
+    cdf=None,
 ) -> np.ndarray:
     """Multi-pass dart throwing with a per-point radius drawn from density.
 
@@ -184,12 +193,13 @@ def poisson_disk(
     accepted: list[np.ndarray] = []
     total = 0
     tree = None
+    cdf = cdf or cumulative(dens)
 
     for p in range(max_passes):
         want = target - total
         if want <= 0:
             break
-        batch = seed_by_density(dens, max(want * 2, 1024), geom, rng)
+        batch = seed_by_density(dens, max(want * 2, 1024), geom, rng, cdf)
         if batch.shape[0] == 0:
             break
 
@@ -294,7 +304,7 @@ def classic_scatter(
 
 
 def _top_up(pts: np.ndarray, dens, geom: Geometry, target: int,
-            rng: np.random.Generator) -> np.ndarray:
+            rng: np.random.Generator, cdf=None) -> np.ndarray:
     """Make up any shortfall with density-proportional points.
 
     Dart throwing stops when it runs out of passes, not when the plane is full,
@@ -309,7 +319,7 @@ def _top_up(pts: np.ndarray, dens, geom: Geometry, target: int,
     short = target - len(pts)
     if short <= 0:
         return pts
-    extra = seed_by_density(dens, short, geom, rng)
+    extra = seed_by_density(dens, short, geom, rng, cdf)
     return np.vstack([pts, extra]) if len(pts) else extra
 
 
@@ -327,14 +337,15 @@ def sample(p: Params, dens: np.ndarray, geom: Geometry, target: int,
             int(max(1000, target * p.max_attempts_factor)), p.seed,
         )
 
+    cdf = cumulative(dens)
     if p.sampler == "poisson":
-        return _top_up(poisson_disk(dens, geom, target, floor, rng, progress=progress),
-                       dens, geom, target, rng)
+        return _top_up(poisson_disk(dens, geom, target, floor, rng, progress=progress, cdf=cdf),
+                       dens, geom, target, rng, cdf)
 
     # Seeding matters more than relaxing. A density-proportional random seed
     # is a Poisson process (normalised CoV 0.69) and repulsion cannot undo
     # that clumping -- it stalls around 0.32. Seeding with a Poisson disk and
     # then relaxing reaches 0.21.
-    pts = poisson_disk(dens, geom, target, floor, rng, progress=progress)
-    pts = _top_up(pts, dens, geom, target, rng)
+    pts = poisson_disk(dens, geom, target, floor, rng, progress=progress, cdf=cdf)
+    pts = _top_up(pts, dens, geom, target, rng, cdf)
     return relax(pts, dens, geom, p.relax_iterations, floor, progress=progress)

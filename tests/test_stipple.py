@@ -657,3 +657,26 @@ def test_density_field_rejects_bad_input():
         from_density(np.ones((4, 4)), (0, 0, 4, 4), mask=np.ones((3, 3), bool))
     with pytest.raises(ValueError):
         from_density(np.ones((4, 4)), (4, 0, 0, 4))
+
+
+@pytest.mark.parametrize("sampler", ["poisson", "relaxed"])
+def test_a_sampler_sums_the_density_once(sampler, monkeypatch):
+    from stipple import sample
+
+    p = Params(canvas_w_in=3, canvas_h_in=3, sampler=sampler, seed=1)
+    dens = np.full((90, 90), 0.05, dtype=np.float32)
+    geom = geometry_for(p, 90, 90)
+    draw = sample.seed_by_density
+    with monkeypatch.context() as m:  # every batch summing the field for itself
+        m.setattr(sample, "seed_by_density", lambda d, n, g, rng, cdf=None: draw(d, n, g, rng))
+        want = sample.sample(p, dens, geom, 3000)
+
+    read, drawn = [], []
+    cumsum = np.cumsum
+    monkeypatch.setattr(np, "cumsum", lambda a, *r, **k: (read.append(np.size(a)), cumsum(a, *r, **k))[1])
+    monkeypatch.setattr(sample, "seed_by_density", lambda d, n, *a: (drawn.append(n), draw(d, n, *a))[1])
+    got = sample.sample(p, dens, geom, 3000)
+    assert np.array_equal(got, want) and len(got) == 3000
+    assert len(drawn) > 3
+    assert drawn[-1] < 1024  # a batch of the disk's is 1024 or more, so the top-up drew too
+    assert read.count(dens.size) == 1
